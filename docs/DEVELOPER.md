@@ -305,6 +305,16 @@ of the segmenter (`--checkpoint`), cleaned the same way; the segmenter is the
 default, as its masks score better on the held-out labels
 ([Masks from the network](BODY_FIELDS.md#masks-from-the-network)).
 
+`--landmark-net <checkpoint>` (with `--body-net`; `fit.landmark_net` in a
+workspace's stage parameters) adds a second network that finds the nose and
+the pharynx in the raw frames (`worm_pose_gen.landmark_net`, stored as
+`nose_xy` and `pharynx_xy`). A confident nose replaces the tracked head.
+The pharynx never pulls a fit: propagation charges a candidate whose front
+30% of the body passes more than a few pixels from it (up to 0.05 energy at
+20 px), which picks the right direction when head and tail touch. A frame
+whose independent fit misses either point by 20 px enters propagation
+whatever its ambiguity score.
+
 The default runtime optimizations preserve fitting schedules
 (`scripts/benchmark_pose_runtime.py` measures them). `--compile-energy` additionally compiles the whole
 independent fitting loss; it adds startup cost and should be benchmarked on

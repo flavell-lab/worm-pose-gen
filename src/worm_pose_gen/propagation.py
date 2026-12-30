@@ -115,6 +115,13 @@ class PropagationConfig:
     path_length_weight: float = 1.0
     path_length_sigma: float = 0.02
     path_mirrors: bool = True
+    # Energy a node pays when the front of its body misses the landmark
+    # network's pharynx (``landmark_miss``), growing with the squared distance
+    # up to this at ``LANDMARK_MISS_PX``.  When head and tail touch, a trace
+    # running the wrong way round the loop fits the mask as well and has an
+    # end on the nose; the right one was usually among the candidates, within
+    # 0.04 energy of the chosen one.  No effect without the landmark network.
+    path_pharynx_energy: float = 0.05
     # Anchor diversity (plan step 6b): besides the anchor's stored pose, each
     # chain starts from the anchor refit by the chain itself from the frame
     # beyond it, so two trajectories enter the stretch and the beam keeps
@@ -722,6 +729,32 @@ class PathChoice:
     cost: float
 
 
+# A landmark this far from the trace (px) is missed, and the pharynx lies within this fraction of the body from the head.
+LANDMARK_MISS_PX = 20.0
+PHARYNX_FRONT = 0.3
+
+
+def landmark_miss(centerline_xy: NDArray[np.generic], pharynx_xy: NDArray[np.generic]) -> np.ndarray:
+    """Distance (px) from each pharynx to the front of its centerline (``[..., N, 2]`` against ``[..., 2]``); NaN if either is missing."""
+
+    curve = np.asarray(centerline_xy, dtype=np.float64)
+    front = curve[..., : max(1, round(PHARYNX_FRONT * curve.shape[-2])), :]
+    return np.linalg.norm(front - np.asarray(pharynx_xy, dtype=np.float64)[..., None, :], axis=-1).min(axis=-1)
+
+
+def landmark_seeds(arrays: dict[str, np.ndarray]) -> NDArray[np.bool_]:
+    """Fitted frames whose independent pose misses the landmark network's nose or pharynx: they enter propagation whatever their score."""
+
+    seeds = np.zeros(len(arrays["fitted"]), dtype=bool)
+    curves = np.asarray(arrays.get("centerline_xy_independent", arrays["centerline_xy"]), dtype=np.float64)
+    with np.errstate(invalid="ignore"):
+        if "pharynx_xy" in arrays:
+            seeds |= landmark_miss(curves, arrays["pharynx_xy"]) >= LANDMARK_MISS_PX
+        if "nose_xy" in arrays:
+            seeds |= np.linalg.norm(curves[:, 0] - arrays["nose_xy"], axis=1) >= LANDMARK_MISS_PX
+    return seeds & np.asarray(arrays["fitted"], dtype=bool)
+
+
 def _oriented_curve(candidate: Candidate, mirrored: bool) -> np.ndarray:
     curve = np.asarray(candidate.result.centerline_xy, dtype=np.float64)
     return curve[::-1] if mirrored else curve
@@ -783,7 +816,8 @@ def select_path(
     ``path_inview_weight`` times the change of the in-view fraction.  The
     fitted frames just outside the stretch anchor the path on both sides,
     so a stretch becomes one continuous track and its orientation follows
-    its neighbours.  Rows without a stored fit and without candidates break
+    its neighbours.  With the landmark network's ``pharynx_xy`` in ``arrays``
+    a node also pays ``path_pharynx_energy`` for missing it.  Rows without a stored fit and without candidates break
     the stretch into independently solved pieces.
     """
 
@@ -794,6 +828,16 @@ def select_path(
 
     Geometry = _PathGeometry  # centerline, points in view, width, body length
     orientations = (False, True) if propagation.path_mirrors else (False,)
+
+    pharynx = arrays.get("pharynx_xy")
+
+    def landmark_cost(row: int, curve: np.ndarray) -> float:
+        if pharynx is None:
+            return 0.0
+        miss = float(landmark_miss(curve, pharynx[row]))
+        if not math.isfinite(miss):
+            return 0.0
+        return propagation.path_pharynx_energy * min(1.0, (miss / LANDMARK_MISS_PX) ** 2) / propagation.path_temperature
 
     def stored_node(row: int) -> Geometry | None:
         if not fitted[row]:
@@ -828,10 +872,10 @@ def select_path(
                         np.asarray(candidate.result.centerline_xy, dtype=np.float64), int(candidate.result.points_in_fov),
                         float(candidate.result.width_px), float(candidate.result.body_length_px),
                     )
-                    row_nodes.append((geometry, candidate.energy() / propagation.path_temperature, (candidate, False)))
+                    row_nodes.append((geometry, candidate.energy() / propagation.path_temperature + landmark_cost(row, geometry[0]), (candidate, False)))
                     if propagation.path_mirrors:
                         mirrored = (_oriented_curve(candidate, True), geometry[1], geometry[2], geometry[3])
-                        row_nodes.append((mirrored, candidate.energy(True) / propagation.path_temperature, (candidate, True)))
+                        row_nodes.append((mirrored, candidate.energy(True) / propagation.path_temperature + landmark_cost(row, mirrored[0]), (candidate, True)))
             else:
                 stored = stored_node(row)
                 if stored is not None:

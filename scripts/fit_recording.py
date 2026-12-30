@@ -85,6 +85,8 @@ from worm_pose_gen.pipeline import (
     TrackParams,
     fit_frames,
     decode_heads,
+    find_landmarks,
+    heads_from_landmarks,
     fit_setup,
     fit_statistics,
     head_inputs,
@@ -136,6 +138,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hole-radius", type=int, default=HOLE_FILL_RADIUS_PX, help="largest hole width to fill, in pixels")
     parser.add_argument("--fill-holes", action=argparse.BooleanOptionalAction, default=True, help="fill narrow holes in the mask before fitting")
     parser.add_argument("--min-worm-pixels", type=int, default=MIN_WORM_PIXELS, help="smaller cleaned masks are not fit")
+    parser.add_argument("--landmark-net", type=Path, default=None,
+                        help="landmark network checkpoint (with --body-net): its nose places the head, its pharynx chooses between candidate poses")
     parser.add_argument("--body-net", type=Path, default=None,
                         help="body-field network checkpoint: its A-P field and ends score every fit (independent, propagation, track pass)"
                         " and its trace starts the independent fits and the propagation chains")
@@ -240,6 +244,7 @@ def fit_params(args: argparse.Namespace) -> FitParams:
         prior_shape_weight=args.prior_shape_weight, min_bend_radius=args.min_bend_radius, row_pixel_budget=args.row_pixel_budget,
         init_workers=args.init_workers, slab=args.slab, min_worm_pixels=args.min_worm_pixels,
         body_net=None if args.body_net is None else str(args.body_net),
+        landmark_net=None if args.landmark_net is None else str(args.landmark_net),
         overrides={"compile_energy": True} if args.compile_energy else {},
     )
 
@@ -340,6 +345,8 @@ def main() -> int:
         raise SystemExit("--step and --slab must be positive")
     if args.mask_source == "body_net" and args.body_net is None:
         raise SystemExit("--mask-source body_net needs --body-net")
+    if args.landmark_net is not None and args.body_net is None:
+        raise SystemExit("--landmark-net needs --body-net")
     started = utc_now()
     segmentation = segment_params(args)
     fitting = fit_params(args)
@@ -429,6 +436,9 @@ def main() -> int:
         head_track = None
         if field_crops:
             head_track = decode_heads(arrays, heads, recording_substrate_shift(args.recording, arrays["frame_index"]))
+            if args.landmark_net is not None:
+                find_landmarks(arrays, args.landmark_net, frames, list(heads), device)
+                head_track["from_landmarks"] = heads_from_landmarks(arrays, heads)
             field_crops = {row: crop.with_head(arrays["head_xy"][row]) for row, crop in field_crops.items()}
             print(f"head track: {json.dumps(head_track)}", flush=True)
 

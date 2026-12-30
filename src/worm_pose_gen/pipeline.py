@@ -101,6 +101,7 @@ from .propagation import (
     ambiguous_stretches,
     continuity_summary,
     jump_seeds,
+    landmark_seeds,
     propagate,
     select_candidates,
     select_path,
@@ -268,6 +269,11 @@ class FitParams(_Params):
     body_net: str | None = _help(
         "body-field network checkpoint: its A-P field and ends score every fit (also in the propagate and track stages)"
         " and its proposed trace starts the fit and the propagation chains; empty for none",
+        default=None,
+    )
+    landmark_net: str | None = _help(
+        "landmark network checkpoint (needs body_net): its nose is the frame's head, and its pharynx chooses between"
+        " candidate poses in the propagate stage; empty for none",
         default=None,
     )
     overrides: dict[str, Any] = _help("any BatchFitConfig field, applied after the flags above (lists become tuples)", default_factory=dict)
@@ -569,6 +575,8 @@ MASK_STAT_KEYS = ("worm_pixels", "raw_worm_pixels", "pixels_filled", "components
 def build_fit_config(params: FitParams) -> BatchFitConfig:
     """The preset with the command-line overrides applied."""
 
+    if params.landmark_net and not params.body_net:
+        raise ValueError("landmark_net needs a body_net checkpoint")
     config = PRESETS[params.preset]
     overrides: dict[str, Any] = {"compile_renderer": bool(params.compile), "row_pixel_budget": int(params.row_pixel_budget)}
     if params.padding is not None:
@@ -775,6 +783,33 @@ def field_predictor(checkpoint: str | Path, frames: Frames, device: torch.device
     from .body_proposal import RecordingFieldPredictor
 
     return RecordingFieldPredictor(load_body_net(checkpoint, device), frames)
+
+
+def find_landmarks(arrays: dict[str, np.ndarray], checkpoint: str | Path | None, frames: Frames, rows: Sequence[int], device: torch.device) -> None:
+    """Set ``nose_xy`` and ``pharynx_xy`` of ``rows`` from the landmark network (NaN elsewhere); without a checkpoint, remove them."""
+
+    from .landmark_net import LANDMARKS, landmark_arrays, load_landmark_net
+
+    for name in LANDMARKS:
+        arrays.pop(f"{name}_xy", None)
+    if not checkpoint:
+        return
+    index = np.asarray(sorted(int(r) for r in rows), dtype=np.int64)
+    points = load_landmark_net(checkpoint, device).predict(frames.read, arrays["frame_index"][index], frames.total)
+    for key, xy in landmark_arrays(points).items():
+        arrays[key] = np.full((len(arrays["frame_index"]), 2), np.nan)
+        arrays[key][index] = xy
+
+
+def heads_from_landmarks(arrays: dict[str, np.ndarray], rows: Iterable[int]) -> int:
+    """Put the head of every row of ``rows`` with a landmark nose on it; returns how many."""
+
+    if "nose_xy" not in arrays:
+        return 0
+    index = np.asarray(sorted(int(r) for r in rows), dtype=np.int64)
+    index = index[np.isfinite(arrays["nose_xy"][index]).all(axis=1)]
+    arrays["head_xy"][index] = arrays["nose_xy"][index]
+    return len(index)
 
 
 # The body-field network's fields (``body_proposal.FieldCrop``) of rows, in their order, given each row's mask.
@@ -1378,6 +1413,9 @@ def propagation_pass(
     # jumps: length, pose, or the body entering or leaving the camera while
     # the mask is on the border.
     seeds = jump_seeds(arrays, length_fraction=params.seed_length_fraction) if params.jump_seeds else None
+    landmarks = landmark_seeds(arrays)
+    if landmarks.any():
+        seeds = landmarks if seeds is None else seeds | landmarks
     # The independent fit's score seeds the stretches, so a rerun of the pass
     # finds the same stretches whatever the previous pass changed.
     seed_score = arrays["score_independent"] if "score_independent" in arrays else arrays["ambiguity_score"]
@@ -1444,6 +1482,7 @@ def propagation_pass(
         {
             "jump_seeds": None if seeds is None else int(np.sum(seeds & arrays["fitted"])),
             "jump_seeds_below_score": None if seeds is None else int(np.sum(seeds & arrays["fitted"] & (arrays["score_independent"] < propagation.min_score))),
+            "landmark_seeds": int(landmarks.sum()),
             "frames_replaced": len(chosen),
             "fixed_rows": 0 if fixed is None else int(np.sum(np.asarray(fixed, dtype=bool) & arrays["fitted"])),
             "replaced_by_source": {name: int(sum(c.candidate.source == name for c in chosen.values())) for name in SOURCE_CODES},
@@ -2005,7 +2044,8 @@ def run_fit(workspace: Any, params: FitParams, *, device: torch.device, progress
     fields = WorkspaceFields(workspace, params.body_net, SegmentParams.from_dict(all_params), device) if params.body_net and rows else None
     heads: dict[str, Any] | None = None
     # A fit without the network has no head track; one with it tracks the head afresh.
-    arrays.pop("head_xy", None)
+    for key in ("head_xy", "nose_xy", "pharynx_xy"):
+        arrays.pop(key, None)
     done = 0
     try:
         masks_of = workspace_masks_of(workspace)
@@ -2025,6 +2065,10 @@ def run_fit(workspace: Any, params: FitParams, *, device: torch.device, progress
                     progress(0.0, f"tracking the head: fields of {len(inputs)}/{len(rows)} frames")
             timing["fields"] += time.perf_counter() - t
             heads = decode_heads(arrays, inputs, recording_substrate_shift(workspace.info.recording, arrays["frame_index"]))
+            if params.landmark_net:
+                with workspace_frames(workspace, SegmentParams.from_dict(all_params)) as frames:
+                    find_landmarks(arrays, params.landmark_net, frames, list(inputs), device)
+                heads["from_landmarks"] = heads_from_landmarks(arrays, inputs)
             fields.heads = arrays["head_xy"]
 
         def submitted(slab: list[int]) -> tuple[list[int], list[int], list[MaskArray], list[Any] | None, Iterable[Any], float]:

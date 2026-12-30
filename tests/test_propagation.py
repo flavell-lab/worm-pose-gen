@@ -372,6 +372,27 @@ class PropagationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rasters"):
             slow_schedule(SMALL, PRESETS["reference"])
 
+    def test_path_takes_the_candidate_whose_front_passes_the_pharynx(self) -> None:
+        curves, masks, latents = _sequence(3)
+        fits = [fit_masks([m], [[Initialization("s", z, 12.0)]], config=SMALL, device="cpu")[0] for m, z in zip(masks, latents)]
+        arrays = {"fitted": np.zeros(3, dtype=bool), "centerline_xy": np.stack([f.centerline_xy for f in fits])}
+        # The same body traversed from the other end fits as well and costs a little less.
+        candidates = {
+            row: [
+                Candidate("forward", fit, 0.10),
+                Candidate("backward", replace(fit, centerline_xy=fit.centerline_xy[::-1].copy()), 0.09),
+            ]
+            for row, fit in enumerate(fits)
+        }
+        propagation = PropagationConfig(path_mirrors=False)
+        chosen = select_path(candidates, arrays, [(0, 2)], SMALL, propagation, image_shape=masks[0].shape)
+        self.assertEqual({c.candidate.source for c in chosen.values()}, {"backward"})
+        arrays["pharynx_xy"] = np.stack([f.centerline_xy[round(0.15 * len(f.centerline_xy))] for f in fits])
+        # A frame without a pharynx follows its neighbours.
+        arrays["pharynx_xy"][1] = np.nan
+        chosen = select_path(candidates, arrays, [(0, 2)], SMALL, propagation, image_shape=masks[0].shape)
+        self.assertEqual({c.candidate.source for c in chosen.values()}, {"forward"})
+
     def test_path_prefers_the_continuous_candidate_and_follows_the_anchors_orientation(self) -> None:
         curves, masks, latents = _sequence(5)
         # Fits of frames 1..3 (the stretch) and their anchors 0 and 4.
