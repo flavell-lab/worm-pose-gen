@@ -47,6 +47,19 @@ SELECTION_LADDER: tuple[dict[str, float], ...] = (
     {"min_iou": 0.85, "min_taper": 0.1, "area_ratio": 0.15},
     {"min_iou": 0.85, "min_taper": 0.0, "area_ratio": 0.15},
 )
+# A fit wider than this fraction of its length is not a worm but a short, fat
+# tube laid over a coil, which can pass every check above.  Over 357 archive
+# recordings the measured ratios were at most 0.087, except for the wrong ones,
+# which started at 0.115.
+MAX_WIDTH_TO_LENGTH = 0.09
+# Body size used, held loosely, when a recording has too few usable fits (a
+# worm that is always curled or always cut by the camera edge): the median of
+# 45 archive recordings, whose lengths and widths spread by 10 to 12 percent.
+TYPICAL_LENGTH_PX = 680.1
+TYPICAL_WIDTH_PX = 42.7
+TYPICAL_LOG_SIGMA = 0.15
+TYPICAL_WIDTH_SHAPE = (-0.166, 0.035, 0.270, 0.295, -0.094, -0.465)
+TYPICAL_WIDTH_SHAPE_SIGMA = (0.115, 0.062, 0.050, 0.060, 0.050, 0.071)
 
 
 @dataclass(frozen=True)
@@ -111,6 +124,31 @@ class RecordingPrior:
     def load(cls, path: Path) -> "RecordingPrior":
         return cls.from_dict(json.loads(path.read_text()))
 
+    @property
+    def worm_shaped(self) -> bool:
+        """Whether the size could be a worm's (see ``MAX_WIDTH_TO_LENGTH``)."""
+
+        return self.width_px <= MAX_WIDTH_TO_LENGTH * self.length_px
+
+
+def typical_prior(width_coefficients: int, *, recording: str | None = None, reason: str | None = None) -> RecordingPrior:
+    """A typical worm's size, for a recording whose own cannot be measured."""
+
+    known = width_coefficients == len(TYPICAL_WIDTH_SHAPE)
+    return RecordingPrior(
+        length_px=TYPICAL_LENGTH_PX,
+        log_length_sigma=TYPICAL_LOG_SIGMA,
+        width_px=TYPICAL_WIDTH_PX,
+        log_width_sigma=TYPICAL_LOG_SIGMA,
+        width_shape=TYPICAL_WIDTH_SHAPE if known else (0.0,) * width_coefficients,
+        width_shape_sigma=TYPICAL_WIDTH_SHAPE_SIGMA if known else (TYPICAL_LOG_SIGMA,) * width_coefficients,
+        frames_used=0,
+        frames_candidates=0,
+        selection={},
+        recording=recording,
+        source="typical worm size" + (f" ({reason})" if reason else ""),
+    )
+
 
 def bootstrap_config(config: MaskFitConfig) -> MaskFitConfig:
     """The configuration for the bootstrap pass: wide bounds, no priors, symmetric center."""
@@ -145,13 +183,17 @@ def select_confident(
 
     Whole means the mask does not reach the image border: a body cut off by
     the camera edge keeps all its centerline points in view, so the in-view
-    count alone would admit it and bias the length prior short.
+    count alone would admit it and bias the length prior short.  A fit too fat
+    to be a worm is left out too: over a coil, a short, wide tube can cover
+    the mask well.
     """
 
     chosen = []
     for result, mask in zip(results, masks, strict=True):
         binary = np.asarray(mask, dtype=bool)
         if result.points_in_fov < config.n_points or touches_border(binary, margin=2):
+            continue
+        if result.width_px > MAX_WIDTH_TO_LENGTH * result.body_length_px:
             continue
         crop = result.crop
         if hard_iou(result.rendered_hard_mask, binary[crop.y0 : crop.y1, crop.x0 : crop.x1]) < min_iou:

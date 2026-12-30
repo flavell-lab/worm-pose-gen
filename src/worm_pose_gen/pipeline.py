@@ -109,7 +109,7 @@ from .propagation import (
     warm_initialization,
     warm_schedule,
 )
-from .recording_prior import RecordingPrior, bootstrap_prior_from_masks
+from .recording_prior import RecordingPrior, bootstrap_prior_from_masks, typical_prior
 from .run_records import checkpoint_fingerprint, git_revision, utc_now
 from .settings import CACHE_DIR
 from .workspace import MASK_CHUNK_ROWS, pack_mask
@@ -1117,7 +1117,8 @@ def bootstrap_prior(
     """Segment frames spread over the whole recording and estimate its body-size prior.
 
     Whole worms (mask clear of the border) may be rare, so the sample is
-    enlarged up to four times until ``bootstrap_target`` of them are fit.
+    enlarged up to four times until ``bootstrap_target`` of them are fit.  With
+    too few even then, the recording gets a typical worm's size, held loosely.
     """
 
     total = frames.total
@@ -1145,7 +1146,16 @@ def bootstrap_prior(
             prior, results, used = bootstrap_prior_from_masks(masks, config=boot_config, device=device, recording=str(frames.path))
         except ValueError as error:
             if factor == 4:
-                raise
+                print(f"bootstrap: {error}; using a typical worm's size", flush=True)
+                info = {
+                    "frames_sampled": len(seen),
+                    "frames_with_worm": len(masks),
+                    "frames_fit": 0,
+                    "frames_used": 0,
+                    "selection": {},
+                    "fallback": str(error),
+                }
+                return typical_prior(boot_config.width_coefficients, recording=str(frames.path), reason=str(error)), info
             print(f"bootstrap: {error}; enlarging the sample", flush=True)
             continue
         if prior.frames_used >= params.bootstrap_target or count >= total:
@@ -1204,7 +1214,9 @@ def resolve_prior(
         return None, None, None
     cache_path = prior_cache_path(params, frames.path, config.width_coefficients)
     if cache_path is not None and cache_path.exists() and not params.rebootstrap:
-        return RecordingPrior.load(cache_path), f"cache {cache_path}", None
+        cached = RecordingPrior.load(cache_path)
+        if cached.worm_shaped:  # a size cached before fat fits were left out can be wrong
+            return cached, f"cache {cache_path}", None
     t = time.perf_counter()
     if model is None:
         model = load_mask_model(params, frames, device)
