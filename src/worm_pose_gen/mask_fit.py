@@ -604,6 +604,67 @@ def at_length(start: Initialization, length_px: float, first_xy: NDArray[np.gene
     return replace(start, latent=latent)
 
 
+# A trace crossing itself with less than this fraction of the body in between
+# ties a loop smaller than a worm can close.
+FOLD_SPAN = 0.25
+
+
+def small_loop(centerline_xy: NDArray[np.generic], span: float = FOLD_SPAN) -> tuple[int, int] | None:
+    """The points where a centerline first crosses itself with less than ``span`` of the body in between; ``None`` without such a loop."""
+
+    curve = np.asarray(centerline_xy, dtype=np.float64)
+    if not np.isfinite(curve).all():
+        return None
+    a, b = curve[:-1], curve[1:]
+    i, j = np.triu_indices(len(a), 2)
+    near = j - i <= int(span * len(a))
+    i, j = i[near], j[near]
+
+    def side(p: NDArray[np.float64], q: NDArray[np.float64], r: NDArray[np.float64]) -> NDArray[np.float64]:
+        u, v = q - p, r - p
+        return u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+
+    hit = (side(a[i], b[i], a[j]) * side(a[i], b[i], b[j]) < 0) & (side(a[j], b[j], a[i]) * side(a[j], b[j], b[i]) < 0)
+    if not hit.any():
+        return None
+    k = int(np.argmax(hit))
+    return int(i[k]), int(j[k])
+
+
+def unfold_through_exit(
+    start: Initialization, mask: NDArray[np.generic], *, border_margin: float = 80.0, config: MaskFitConfig = MaskFitConfig(),
+) -> Initialization | None:
+    """A start whose folded end leaves the image instead: cut before its small loop, then straight out where the mask meets the border.
+
+    The fitter keeps the whole body length, so when the worm runs out of the
+    image it can wind the missing length up inside the visible body.
+    Returns ``None`` without a small loop or without mask pixels on the border.
+    """
+
+    border_xy = _border_pixels(np.asarray(mask, dtype=bool))
+    curve = decode_centerline(start.latent, config.coefficients)
+    loop = small_loop(curve)
+    if loop is None or not len(border_xy):
+        return None
+    flip = loop[0] + loop[1] < len(curve) - 1
+    if flip:
+        curve = curve[::-1]
+        loop = small_loop(curve)
+        if loop is None:
+            return None
+    # The body is already bending where the loop starts; leave from a little before it.
+    kept = curve[: loop[0] + 1 - round(0.05 * len(curve))]
+    if len(kept) < 3:
+        return None
+    total = float(np.linalg.norm(np.diff(curve, axis=0), axis=1).sum())
+    extra = total - float(np.linalg.norm(np.diff(kept, axis=0), axis=1).sum())
+    line = np.vstack([kept, *_off_camera(kept[-1], kept[-2], border_xy, extra, border_margin)])
+    if flip:
+        line = line[::-1]
+    latent = encode_centerline(resample_centerline(line, config.n_points), config.coefficients)
+    return replace(start, name=f"{start.name}_unfolded", latent=latent)
+
+
 def redirect_start_through_exit(
     start: Initialization,
     mask: NDArray[np.generic],

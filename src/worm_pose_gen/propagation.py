@@ -26,7 +26,7 @@ from numpy.typing import NDArray
 
 from .batch_fit import BatchFitConfig, BodyFieldEvidence, field_energies, fit_masks, prepare_fit, run_fit
 from .latent import decode_centerline, unwrap_latent_rotation
-from .mask_fit import Initialization, MaskFitConfig, MaskFitResult, redirect_start_through_exit, reverse_result
+from .mask_fit import Initialization, MaskFitConfig, MaskFitResult, redirect_start_through_exit, reverse_result, small_loop, unfold_through_exit
 from .pose_run import touches_border
 from .prefetch import prefetched
 
@@ -128,6 +128,9 @@ class PropagationConfig:
     # the real route.  Charged only with the landmark network, which it was
     # tested with.
     path_knot_energy: float = 0.05
+    # Energy a node pays, instead of the knot's, when its body crosses itself
+    # in a loop smaller than a worm can close (``small_loop``).
+    path_loop_energy: float = 0.10
     # Anchor diversity (plan step 6b): besides the anchor's stored pose, each
     # chain starts from the anchor refit by the chain itself from the frame
     # beyond it, so two trajectories enter the stretch and the beam keeps
@@ -578,6 +581,31 @@ def propagate(
                 candidates[int(r)].append(Candidate("independent", result, comparable_energy(config, result), None, "independent_refit", float("nan")))
                 independent_refits += 1
 
+        # Poses folded back from the camera edge, refit from a start that leaves the image instead.
+        unfolded: list[tuple[int, Initialization, float | None]] = []
+        for a, b in stretches:
+            anchors = [anchor_length(r) for r in (a - 1, b + 1) if 0 <= r < n and fitted[r] and not in_stretch[r]]
+            anchors = [v for v in anchors if v is not None]
+            length = float(np.exp(np.mean(np.log(anchors)))) if anchors else None
+            for r in range(a, b + 1):
+                if fitted[r] and r in masks and np.asarray(masks[r]).any() and "pharynx_xy" in arrays:
+                    start = unfold_through_exit(warm_initialization(*_pose_of(arrays, r), "independent"), masks[r], config=config)
+                    if start is not None:
+                        unfolded.append((r, start, length))
+        by_length: dict[float | None, list[tuple[int, Initialization]]] = defaultdict(list)
+        for r, start, length in unfolded:
+            by_length[length].append((r, start))
+        for length, items in by_length.items():
+            for first in range(0, len(items), max(1, config.max_rows)):
+                chunk_items = items[first : first + max(1, config.max_rows)]
+                results = fit_masks(
+                    [np.asarray(masks[r], dtype=bool) for r, _ in chunk_items], [[start] for _, start in chunk_items],
+                    width_template=width_template, config=_chain_config(warm, length), device=device, fields=fields_of([r for r, _ in chunk_items]),
+                )
+                for (r, _), result in zip(chunk_items, results, strict=True):
+                    candidates[r].append(Candidate("independent", result, comparable_energy(config, result), None, "independent_unfolded", float("nan"), beam=1))
+                    independent_refits += 1
+
     def step_jobs(groups: dict[int | None, list[tuple[dict[str, Any], int]]]) -> Any:
         """Per length group of a chain step: its members, the owner of each fit row, the row count and the prepared fit."""
 
@@ -610,6 +638,8 @@ def propagate(
                             predictions_offered += 1
                     if at_border:
                         redirected = redirect_start_through_exit(starts[0], binary, config=group_config)
+                        if redirected is None and "pharynx_xy" in arrays:
+                            redirected = unfold_through_exit(starts[0], binary, config=group_config)
                         if redirected is not None:
                             starts.append(redirected)
                             redirects += 1
@@ -780,6 +810,7 @@ def landmark_seeds(arrays: dict[str, np.ndarray]) -> NDArray[np.bool_]:
             seeds |= np.linalg.norm(curves[:, 0] - arrays["nose_xy"], axis=1) >= LANDMARK_MISS_PX
     if "pharynx_xy" in arrays:
         seeds |= tightest_turn(curves) >= KNOT_DEG
+        seeds |= np.array([small_loop(curve) is not None for curve in curves], dtype=bool)
     return seeds & np.asarray(arrays["fitted"], dtype=bool)
 
 
@@ -865,7 +896,7 @@ def select_path(
         if pharynx is None:
             return 0.0
         excess = max(0.0, float(tightest_turn(curve)) - KNOT_FREE_DEG) / (KNOT_DEG - KNOT_FREE_DEG)
-        energy = propagation.path_knot_energy * min(1.0, excess**2)
+        energy = propagation.path_loop_energy if small_loop(curve) is not None else propagation.path_knot_energy * min(1.0, excess**2)
         miss = float(landmark_miss(curve, pharynx[row]))
         if math.isfinite(miss):
             energy += propagation.path_pharynx_energy * min(1.0, (miss / LANDMARK_MISS_PX) ** 2)

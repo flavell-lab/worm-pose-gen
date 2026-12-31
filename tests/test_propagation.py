@@ -16,6 +16,7 @@ from worm_pose_gen.mask_fit import (
     hard_iou,
     init_from_moments,
     render_tube_segments,
+    resample_centerline,
 )
 from worm_pose_gen.batch_fit import PRESETS
 
@@ -76,6 +77,15 @@ def _sequence(n: int = 6, height: int = 160, width: int = 220):
         masks.append((rendered >= 0.5).numpy())
         latents.append(latent)
     return curves, masks, latents
+
+
+def _looped(line: np.ndarray, at: int, points: int, radius: float) -> np.ndarray:
+    """A centerline that ties one loop of ``radius`` at one of its points, crossing itself, resampled to 100 points."""
+
+    angle = np.linspace(0.0, 2.0 * np.pi, points)
+    turn = line[at] + radius * np.stack([np.sin(angle) + 0.1 * angle, 1.0 - np.cos(angle)], axis=-1)
+    rest = line[at + 1 :] + turn[-1] - line[at]
+    return resample_centerline(np.concatenate([line[:at], turn, rest]), 100)
 
 
 class PropagationTests(unittest.TestCase):
@@ -416,6 +426,74 @@ class PropagationTests(unittest.TestCase):
         arrays["pharynx_xy"] = np.full((3, 2), np.nan)
         chosen = select_path(candidates, arrays, [(0, 2)], SMALL, propagation, image_shape=masks[0].shape)
         self.assertEqual({c.candidate.source for c in chosen.values()}, {"route"})
+
+    def test_small_loop_finds_a_loop_and_ignores_wide_ones(self) -> None:
+        from worm_pose_gen.mask_fit import small_loop
+
+        line = np.stack([np.linspace(0.0, 200.0, 100), np.zeros(100)], axis=-1)
+        self.assertIsNone(small_loop(line))
+        i, j = small_loop(_looped(line, 60, 20, 5.0))
+        self.assertTrue(45 <= i < j <= 75, (i, j))
+        # The body may cross itself with half of it in between: a coil, not a loop.
+        self.assertIsNone(small_loop(_looped(line, 20, 50, 30.0)))
+        self.assertIsNotNone(small_loop(_looped(line, 20, 50, 30.0), span=0.6))
+        self.assertIsNone(small_loop(np.full((100, 2), np.nan)))
+
+    def test_a_looped_end_is_unfolded_through_the_border(self) -> None:
+        from worm_pose_gen.latent import encode_centerline
+        from worm_pose_gen.mask_fit import small_loop, unfold_through_exit
+
+        mask = np.zeros((160, 220), dtype=bool)
+        mask[74:87, 90:] = True
+        # The mask runs off the right edge; the length missing from it is wound up in front of the edge.
+        folded = _looped(np.stack([np.linspace(90.0, 210.0, 100), np.full(100, 80.0)], axis=-1), 70, 20, 7.0)
+        for curve in (folded, folded[::-1].copy()):
+            start = Initialization("s", encode_centerline(curve, SMALL.coefficients), 12.0)
+            before = decode_centerline(start.latent, SMALL.coefficients)
+            self.assertIsNotNone(small_loop(before))
+            unfolded = unfold_through_exit(start, mask, config=SMALL)
+            self.assertIsNotNone(unfolded)
+            self.assertEqual(unfolded.name, "s_unfolded")
+            after = decode_centerline(unfolded.latent, SMALL.coefficients)
+            self.assertIsNone(small_loop(after))
+            self.assertGreater(after[:, 0].max(), 220.0)
+            self.assertAlmostEqual(unfolded.latent[17], start.latent[17], delta=5.0)
+            # The end in view stays where it was, and the direction of the body is kept.
+            head = 0 if before[0, 0] < before[-1, 0] else -1
+            self.assertLess(np.linalg.norm(after[head] - before[head]), 5.0)
+            # Nothing to leave through without mask pixels on the border.
+            clear = mask.copy()
+            clear[:, 200:] = False
+            self.assertIsNone(unfold_through_exit(start, clear, config=SMALL))
+        straight = np.stack([np.linspace(90.0, 290.0, 100), np.full(100, 80.0)], axis=-1)
+        self.assertIsNone(unfold_through_exit(Initialization("s", encode_centerline(straight, SMALL.coefficients), 12.0), mask, config=SMALL))
+
+    def test_a_looped_frame_gets_an_unfolded_candidate_only_with_the_landmark_network(self) -> None:
+        mask = np.zeros((160, 220), dtype=bool)
+        mask[74:87, 90:] = True
+        straight = np.stack([np.linspace(90.0, 290.0, 100), np.full(100, 80.0)], axis=-1)
+        folded = _looped(np.stack([np.linspace(90.0, 210.0, 100), np.full(100, 80.0)], axis=-1), 70, 20, 7.0)
+        from worm_pose_gen.latent import encode_centerline
+
+        latents = [encode_centerline(c, SMALL.coefficients) for c in (straight, folded, straight)]
+        arrays = {
+            "frame_index": np.arange(3),
+            "fitted": np.ones(3, dtype=bool),
+            "latent": np.stack(latents),
+            "width_px": np.full(3, 12.0),
+            "width_shape": np.zeros((3, 6)),
+            "total_energy": np.full(3, 0.1),
+            "energy": np.full(3, 0.1),
+            "body_length_px": np.array([z[17] for z in latents]),
+            "iou": np.full(3, 0.9),
+            "centerline_xy": np.stack([decode_centerline(z, SMALL.coefficients) for z in latents]),
+            "points_in_fov": np.full(3, 70),
+        }
+        propagation = PropagationConfig(pad=0, beam=1)
+        run = lambda: propagate(arrays, [(1, 1)], {k: mask for k in range(3)}, config=SMALL, device="cpu", propagation=propagation)[0][1]  # noqa: E731
+        self.assertNotIn("independent_unfolded", [c.start_name for c in run()])
+        arrays["pharynx_xy"] = np.full((3, 2), np.nan)
+        self.assertEqual([c.start_name for c in run()].count("independent_unfolded"), 1)
 
     def test_path_prefers_the_continuous_candidate_and_follows_the_anchors_orientation(self) -> None:
         curves, masks, latents = _sequence(5)
