@@ -12,7 +12,7 @@ import torch
 from worm_pose_gen import pipeline
 from worm_pose_gen.body_net import FINAL_CHANNELS
 from worm_pose_gen.landmark_net import LandmarkNet, halved, landmark_arrays, load_landmark_net, save_landmark_net
-from worm_pose_gen.propagation import landmark_miss, landmark_seeds
+from worm_pose_gen.propagation import landmark_miss, landmark_seeds, tightest_turn
 from worm_pose_gen.segmenter import make_unet
 
 
@@ -79,6 +79,19 @@ class LandmarkUseTests(unittest.TestCase):
     def test_fitted_frames_that_miss_a_landmark_are_seeds(self) -> None:
         self.assertEqual(landmark_seeds(self.arrays).tolist(), [False, True, False, True, False])
         self.assertFalse(landmark_seeds({k: self.arrays[k] for k in ("fitted", "centerline_xy")}).any())
+
+    def test_a_knotted_pose_is_a_seed_and_a_coil_is_not(self) -> None:
+        def body(turns: float) -> np.ndarray:
+            # Straight, except for a circle of this many turns over the middle fifth.
+            heading = np.interp(np.arange(99), [40, 59], [0.0, 2.0 * np.pi * turns])
+            return np.concatenate([np.zeros((1, 2)), np.cumsum(np.stack([np.cos(heading), np.sin(heading)], axis=-1), axis=0)]) * 4.0
+
+        curves = np.stack([body(0.0), body(0.5), body(1.0), body(-1.0), np.full((100, 2), np.nan)])
+        np.testing.assert_allclose(tightest_turn(curves), [0.0, 180.0, 360.0, 360.0, 0.0], atol=1e-6)
+        arrays = {"fitted": np.ones(5, dtype=bool), "centerline_xy": curves}
+        self.assertFalse(landmark_seeds(arrays).any())
+        arrays["pharynx_xy"] = np.full((5, 2), np.nan)
+        self.assertEqual(landmark_seeds(arrays).tolist(), [False, False, True, True, False])
 
     def test_a_confident_nose_replaces_the_tracked_head_of_the_given_rows(self) -> None:
         self.arrays["head_xy"] = np.full((5, 2), 7.0)

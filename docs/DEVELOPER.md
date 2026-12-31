@@ -311,9 +311,11 @@ the pharynx in the raw frames (`worm_pose_gen.landmark_net`, stored as
 `nose_xy` and `pharynx_xy`). A confident nose replaces the tracked head.
 The pharynx never pulls a fit: propagation charges a candidate whose front
 30% of the body passes more than a few pixels from it (up to 0.05 energy at
-20 px), which picks the right direction when head and tail touch. A frame
-whose independent fit misses either point by 20 px enters propagation
-whatever its ambiguity score.
+20 px), which picks the right direction when head and tail touch. It charges
+as much for a body that turns 300 degrees within a fifth of its length (free
+up to 240), a knot no worm can tie. A frame whose independent fit misses
+either point by 20 px, or is knotted, enters propagation whatever its
+ambiguity score.
 
 The default runtime optimizations preserve fitting schedules
 (`scripts/benchmark_pose_runtime.py` measures them). `--compile-energy` additionally compiles the whole

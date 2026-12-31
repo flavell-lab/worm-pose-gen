@@ -122,6 +122,12 @@ class PropagationConfig:
     # end on the nose; the right one was usually among the candidates, within
     # 0.04 energy of the chosen one.  No effect without the landmark network.
     path_pharynx_energy: float = 0.05
+    # Energy a node pays when its body ties a loop tighter than a worm can
+    # bend (``tightest_turn``), from 0 at ``KNOT_FREE_DEG`` up to this at
+    # ``KNOT_DEG``.  In tight coils the overlap hardly tells such a knot from
+    # the real route.  Charged only with the landmark network, which it was
+    # tested with.
+    path_knot_energy: float = 0.05
     # Anchor diversity (plan step 6b): besides the anchor's stored pose, each
     # chain starts from the anchor refit by the chain itself from the frame
     # beyond it, so two trajectories enter the stretch and the beam keeps
@@ -733,6 +739,26 @@ class PathChoice:
 LANDMARK_MISS_PX = 20.0
 PHARYNX_FRONT = 0.3
 
+# Net turning (degrees) within KNOT_SPAN of the body: a trace is free of charge up to the first and knotted from the second.
+KNOT_FREE_DEG = 240.0
+KNOT_DEG = 300.0
+KNOT_SPAN = 0.2
+
+
+def tightest_turn(centerline_xy: NDArray[np.generic]) -> np.ndarray:
+    """Largest net turning (degrees) of each centerline (``[..., N, 2]``) within any ``KNOT_SPAN`` of the body; 0 where it is not finite."""
+
+    curve = np.asarray(centerline_xy, dtype=np.float64)
+    step = np.diff(curve, axis=-2)
+    turn = np.diff(np.arctan2(step[..., 1], step[..., 0]), axis=-1)
+    turn = (turn + np.pi) % (2.0 * np.pi) - np.pi
+    heading = np.concatenate([np.zeros((*turn.shape[:-1], 1)), np.cumsum(turn, axis=-1)], axis=-1)
+    span = max(1, int(KNOT_SPAN * curve.shape[-2]))
+    if heading.shape[-1] <= span:
+        return np.zeros(curve.shape[:-2])
+    widest = np.degrees(np.abs(heading[..., span:] - heading[..., :-span]).max(axis=-1))
+    return np.where(np.isfinite(widest), widest, 0.0)
+
 
 def landmark_miss(centerline_xy: NDArray[np.generic], pharynx_xy: NDArray[np.generic]) -> np.ndarray:
     """Distance (px) from each pharynx to the front of its centerline (``[..., N, 2]`` against ``[..., 2]``); NaN if either is missing."""
@@ -743,7 +769,7 @@ def landmark_miss(centerline_xy: NDArray[np.generic], pharynx_xy: NDArray[np.gen
 
 
 def landmark_seeds(arrays: dict[str, np.ndarray]) -> NDArray[np.bool_]:
-    """Fitted frames whose independent pose misses the landmark network's nose or pharynx: they enter propagation whatever their score."""
+    """Fitted frames whose independent pose misses the landmark network's nose or pharynx, or is knotted: they enter propagation whatever their score."""
 
     seeds = np.zeros(len(arrays["fitted"]), dtype=bool)
     curves = np.asarray(arrays.get("centerline_xy_independent", arrays["centerline_xy"]), dtype=np.float64)
@@ -752,6 +778,8 @@ def landmark_seeds(arrays: dict[str, np.ndarray]) -> NDArray[np.bool_]:
             seeds |= landmark_miss(curves, arrays["pharynx_xy"]) >= LANDMARK_MISS_PX
         if "nose_xy" in arrays:
             seeds |= np.linalg.norm(curves[:, 0] - arrays["nose_xy"], axis=1) >= LANDMARK_MISS_PX
+    if "pharynx_xy" in arrays:
+        seeds |= tightest_turn(curves) >= KNOT_DEG
     return seeds & np.asarray(arrays["fitted"], dtype=bool)
 
 
@@ -817,8 +845,10 @@ def select_path(
     fitted frames just outside the stretch anchor the path on both sides,
     so a stretch becomes one continuous track and its orientation follows
     its neighbours.  With the landmark network's ``pharynx_xy`` in ``arrays``
-    a node also pays ``path_pharynx_energy`` for missing it.  Rows without a stored fit and without candidates break
-    the stretch into independently solved pieces.
+    a node also pays ``path_pharynx_energy`` for missing it and
+    ``path_knot_energy`` for an impossibly tight loop.  Rows without a stored
+    fit and without candidates break the stretch into independently solved
+    pieces.
     """
 
     fitted = np.asarray(arrays["fitted"], dtype=bool)
@@ -834,10 +864,12 @@ def select_path(
     def landmark_cost(row: int, curve: np.ndarray) -> float:
         if pharynx is None:
             return 0.0
+        excess = max(0.0, float(tightest_turn(curve)) - KNOT_FREE_DEG) / (KNOT_DEG - KNOT_FREE_DEG)
+        energy = propagation.path_knot_energy * min(1.0, excess**2)
         miss = float(landmark_miss(curve, pharynx[row]))
-        if not math.isfinite(miss):
-            return 0.0
-        return propagation.path_pharynx_energy * min(1.0, (miss / LANDMARK_MISS_PX) ** 2) / propagation.path_temperature
+        if math.isfinite(miss):
+            energy += propagation.path_pharynx_energy * min(1.0, (miss / LANDMARK_MISS_PX) ** 2)
+        return energy / propagation.path_temperature
 
     def stored_node(row: int) -> Geometry | None:
         if not fitted[row]:

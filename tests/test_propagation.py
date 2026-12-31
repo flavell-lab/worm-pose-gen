@@ -393,6 +393,30 @@ class PropagationTests(unittest.TestCase):
         chosen = select_path(candidates, arrays, [(0, 2)], SMALL, propagation, image_shape=masks[0].shape)
         self.assertEqual({c.candidate.source for c in chosen.values()}, {"forward"})
 
+    def test_path_avoids_a_knotted_candidate(self) -> None:
+        curves, masks, latents = _sequence(3)
+        fits = [fit_masks([m], [[Initialization("s", z, 12.0)]], config=SMALL, device="cpu")[0] for m, z in zip(masks, latents)]
+        arrays = {"fitted": np.zeros(3, dtype=bool), "centerline_xy": np.stack([f.centerline_xy for f in fits])}
+
+        def knotted(curve: np.ndarray) -> np.ndarray:
+            n = len(curve)
+            angle = np.linspace(0.0, 2.0 * np.pi, n // 5)
+            tied = curve.copy()
+            tied[n // 2 : n // 2 + len(angle)] = curve[n // 2] + 4.0 * np.stack([np.sin(angle), 1.0 - np.cos(angle)], axis=-1)
+            return tied
+
+        # The knot costs a little less in every frame.
+        candidates = {
+            row: [Candidate("route", fit, 0.10), Candidate("knot", replace(fit, centerline_xy=knotted(fit.centerline_xy)), 0.09)]
+            for row, fit in enumerate(fits)
+        }
+        propagation = PropagationConfig(path_mirrors=False)
+        chosen = select_path(candidates, arrays, [(0, 2)], SMALL, propagation, image_shape=masks[0].shape)
+        self.assertEqual({c.candidate.source for c in chosen.values()}, {"knot"})
+        arrays["pharynx_xy"] = np.full((3, 2), np.nan)
+        chosen = select_path(candidates, arrays, [(0, 2)], SMALL, propagation, image_shape=masks[0].shape)
+        self.assertEqual({c.candidate.source for c in chosen.values()}, {"route"})
+
     def test_path_prefers_the_continuous_candidate_and_follows_the_anchors_orientation(self) -> None:
         curves, masks, latents = _sequence(5)
         # Fits of frames 1..3 (the stretch) and their anchors 0 and 4.
