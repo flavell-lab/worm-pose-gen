@@ -9,7 +9,8 @@ microscope's videos and which models to use on them::
      "defaults": {"mask": "lab:nir-hand284", "body": "lab:nir-body-lags3"}}
 
 ``defaults`` is keyed by role: ``mask`` is the model whose mask the pipeline
-uses, ``body`` the one whose body fields (A-P, head, tail) it uses.  A user
+uses, ``body`` the one whose body fields (A-P, head, tail) it uses, and
+``landmarks`` (optional) the one whose nose and pharynx guide the trace.  A user
 overrides the defaults of a lab setup in the personal
 ``setups/<id>.override.json`` (``{"defaults": {...}}``); every change of a
 default is appended to the library's ``setups/defaults_log.jsonl`` with who
@@ -46,7 +47,7 @@ DEFAULTS_LOG = "defaults_log.jsonl"
 RECORDINGS_FILE = "recordings.json"
 FOLDERS_FILE = "recording_folders.json"
 # What a model must output to fill each default role.
-ROLE_OUTPUTS = {"mask": ("mask",), "body": ("ap", "head", "tail")}
+ROLE_OUTPUTS = {"mask": ("mask",), "body": ("ap", "head", "tail"), "landmarks": ("nose", "pharynx")}
 DEFAULT_VIDEO = {"dataset_path": "/img_nir", "flat_field": True}
 
 

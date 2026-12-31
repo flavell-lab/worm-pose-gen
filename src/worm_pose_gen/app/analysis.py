@@ -65,7 +65,7 @@ from .state import AppState, NotFound
 ANALYSE_JOB_KIND = "analyse"
 # The model kind that can fill each role.  Masks come from the segmenter
 # unless the analysis asks for the body model's (``pipeline.MASK_SOURCES``).
-ROLE_KINDS = {"mask": "segmenter", "body": "body_net"}
+ROLE_KINDS = {"mask": "segmenter", "body": "body_net", "landmarks": "landmark_net"}
 # The pipeline settings Analyse offers (the rest keep the stages' defaults).  Each is a
 # parameter of the ``stages`` that read it (``pipeline.STAGE_PARAMS``), all from the one
 # parameter dict of the analysis, so a key means the same in every one of them.  Its type,
@@ -106,7 +106,8 @@ def resolve_models(
     With masks from the segmenter a mask model is required (a body model is
     not: without one the fit orients by the body's taper).  With masks from
     the body model (``mask_source="body_net"``) the body model is required,
-    needs a mask output, and there is no mask model.  A model of the
+    needs a mask output, and there is no mask model.  A landmark model is
+    never required and works with a body model only.  A model of the
     wrong kind or without the role's outputs is refused.
     """
 
@@ -137,17 +138,22 @@ def resolve_models(
         raise ValueError("masks from the body model need a body model; choose one")
     if mask_source == "segmenter" and models["mask"] is None:
         raise ValueError(f"no mask model: setup {setup.ref} has no default one; choose one")
+    if models["landmarks"] is not None and models["body"] is None:
+        if requested.get("landmarks"):
+            raise ValueError("the landmark model works with a body model only; choose one, or no landmark model")
+        models["landmarks"] = None
     return models
 
 
 def analysis_params(app: AppState, setup: library.Setup, models: dict[str, dict[str, Any] | None], mask_source: str = "segmenter") -> dict[str, Any]:
     """The parameters every stage of an analysis reads (``run_all``'s ``'*'``): the mask source, the models' weights and the setup's video settings."""
 
-    mask, body = models.get("mask"), models.get("body")
+    mask, body, landmarks = (models.get(role) for role in ("mask", "body", "landmarks"))
     return {
         "mask_source": mask_source,
         "checkpoint": None if mask is None else mask["weights"],
         "body_net": None if body is None else body["weights"],
+        "landmark_net": None if landmarks is None else landmarks["weights"],
         "dataset_root": str(app.config.dataset_root),
         "flat_field": bool(setup.video.get("flat_field", True)),
     }
@@ -260,6 +266,7 @@ def analysis_job(app: AppState, name: str, payload: dict[str, Any]) -> tuple[Job
         "mask_source": mask_source,
         "checkpoint": None if models["mask"] is None else models["mask"]["weights"],
         "body_net": None if models["body"] is None else models["body"]["weights"],
+        "landmark_net": None if models["landmarks"] is None else models["landmarks"]["weights"],
         "pipeline": values,
     })
     with pipeline.workspace_lock(workspace, timeout=0):

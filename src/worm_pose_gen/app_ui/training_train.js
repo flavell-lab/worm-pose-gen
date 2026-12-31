@@ -59,11 +59,11 @@ export async function render(container, page, params) {
   ]);
   const byRef = Object.fromEntries(models.models.map((m) => [m.ref, m]));
   const requested = decodeURIComponent(params || "");
-  const start = byRef[requested] ? requested : (byRef[setup.defaults?.body] ? setup.defaults.body : (byRef[setup.defaults?.mask] ? setup.defaults.mask : SCRATCH));
+  const start = byRef[requested] && byRef[requested].kind !== "landmark_net" ? requested : (byRef[setup.defaults?.body] ? setup.defaults.body : (byRef[setup.defaults?.mask] ? setup.defaults.mask : SCRATCH));
 
   // ----- start from
   const startSelect = el("select", {name: "start_from", "aria-label": "Start from"},
-    models.models.map((m) => el("option", {value: m.ref, selected: m.ref === start},
+    models.models.filter((m) => m.kind !== "landmark_net").map((m) => el("option", {value: m.ref, selected: m.ref === start},
       `${m.name} (${m.scope === "lab" ? "Lab" : "Mine"}, ${m.kind === "body_net" ? "body-field net" : "segmenter"}${m.default_for.length ? `, ★ ${m.default_for.join(" + ")}` : ""})`)),
     el("option", {value: SCRATCH, selected: start === SCRATCH}, "From scratch (pretrained encoder)"));
   const kindNote = el("p", {class: "note tr-kind"});

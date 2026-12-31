@@ -14,6 +14,7 @@ import {api, el} from "./api.js";
 import {openModelPicker} from "./model_picker.js";
 
 const STORE_KEY = "workspace.runOn";
+const NONE_TEXT = {mask: "none", body: "none (orientation from the body taper only)", landmarks: "none"};
 
 function read(key, fallback) {
   try { const raw = localStorage.getItem(key); return raw === null ? fallback : JSON.parse(raw); } catch { return fallback; }
@@ -80,37 +81,41 @@ export async function modelCards(setup) {
 }
 
 export function modelLabel(models, maskSource = "segmenter") {
-  if (maskSource === "body_net" && models.body) return `${models.body.name} (masks and body)`;
-  const names = [models.mask?.name, models.body?.name].filter(Boolean);
+  const landmarks = models.landmarks ? ` + ${models.landmarks.name}` : "";
+  if (maskSource === "body_net" && models.body) return `${models.body.name} (masks and body)${landmarks}`;
+  const names = [models.mask?.name, models.body?.name, models.landmarks?.name].filter(Boolean);
   return names.length ? names.join(" + ") : "no model";
 }
 
 // The form: the models, Masks from, Run on, the pipeline settings (folded, with how many
 // differ from their defaults) and, for developers, the stages and the GPU.
-//   options: {setup, models: {mask: {ref, name}, body}, maskSource ("segmenter" | "body_net"),
+//   options: {setup, models: {mask: {ref, name}, body, landmarks}, maskSource ("segmenter" | "body_net"),
 //             runOn (RunOn), settings (GET /api/workspaces/<name>/pipeline-settings),
 //             values ({key: value}, the settings last used), dev, compact (narrow, for a side panel)}
-// values() is the Analyse request: {models: {mask, body} (refs), mask_source, pipeline (the
+// The landmark model is offered only with a body model, which it needs.
+// values() is the Analyse request: {models: {mask, body, landmarks} (refs), mask_source, pipeline (the
 // settings that differ from their defaults), run_on, slurm?, stages?, gpu?}.
 export class AnalyseForm {
   constructor(ctx, options) {
     const {setup, runOn, settings = [], values = {}, dev = false, compact = false} = options;
     this.runOn = runOn;
-    this.chosen = {mask: options.models.mask ? {...options.models.mask} : null, body: options.models.body ? {...options.models.body} : null};
+    this.chosen = Object.fromEntries(["mask", "body", "landmarks"].map((role) => [role, options.models[role] ? {...options.models[role]} : null]));
     this.maskSource = options.maskSource === "body_net" ? "body_net" : "segmenter";
     const chosen = this.chosen;
     // Masks from: a choice only while there is a body model to take them from.
     const source = el("select", {"aria-label": "Masks from", onchange: () => { this.maskSource = source.value; }},
       el("option", {value: "segmenter"}, "Mask model"), el("option", {value: "body_net"}, "Body model"));
     const sourceRow = el("div", {class: "ws-form-row ws-mask-source"}, el("span", {class: "ws-form-label"}, "Masks from"), source);
+    let landmarkRow = null;
     const renderSource = () => {
       if (!chosen.body) this.maskSource = "segmenter";
       source.value = this.maskSource;
       sourceRow.hidden = !chosen.body;
+      if (landmarkRow) landmarkRow.hidden = !chosen.body;
     };
     const modelRow = (role, label) => {
       const name = el("span", {class: "ws-model-name"});
-      const render = () => { name.textContent = chosen[role]?.name || (role === "body" ? "none (orientation from the body taper only)" : "none"); renderSource(); };
+      const render = () => { name.textContent = chosen[role]?.name || NONE_TEXT[role]; renderSource(); };
       render();
       const change = el("button", {type: "button", onclick: async () => {
         const ref = await openModelPicker(ctx, {setup, role, current: chosen[role]?.ref ?? null});
@@ -119,14 +124,17 @@ export class AnalyseForm {
         chosen[role] = {ref, name: card?.name || ref};
         render();
       }}, "Change");
-      const none = role === "body" ? el("button", {type: "button", class: "link", onclick: () => { chosen.body = null; render(); }}, "None") : null;
+      const none = role !== "mask" ? el("button", {type: "button", class: "link", onclick: () => { chosen[role] = null; render(); }}, "None") : null;
       return el("div", {class: "ws-form-row"}, el("span", {class: "ws-form-label"}, label), name, change, none);
     };
+    const rows = [modelRow("mask", "Mask model"), modelRow("body", "Body model")];
+    landmarkRow = modelRow("landmarks", "Landmark model");
+    renderSource();
     const runControl = runOn.control();
     this.pipeline = pipelineFields(settings, values);
     this.devFields = dev ? devOptions(runOn) : null;
     this.node = el("div", {class: `ws-analyse-form${compact ? " compact" : ""}`},
-      modelRow("mask", "Mask model"), modelRow("body", "Body model"), sourceRow,
+      ...rows, landmarkRow, sourceRow,
       runControl ? el("div", {class: "ws-form-row"}, runControl) : null,
       this.pipeline.node,
       this.devFields?.node ?? null,
@@ -137,7 +145,7 @@ export class AnalyseForm {
 
   values() {
     return {
-      models: {mask: this.chosen.mask?.ref ?? null, body: this.chosen.body?.ref ?? null}, mask_source: this.maskSource,
+      models: {mask: this.chosen.mask?.ref ?? null, body: this.chosen.body?.ref ?? null, landmarks: this.chosen.body ? this.chosen.landmarks?.ref ?? null : null}, mask_source: this.maskSource,
       pipeline: this.pipeline.values(), ...this.runOn.payload(), ...(this.devFields?.values() || {}),
     };
   }

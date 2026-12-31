@@ -362,7 +362,7 @@ export class WorkspaceView {
       el("button", {class: "ws-back", title: "All recordings", onclick: () => this.leaveTo(() => this.onHome())}, "‹ Recordings"),
       el("strong", {class: "ws-title", title: status.recording}, status.recording_id),
       el("span", {class: "ws-dot"}, "·"),
-      el("span", {class: "ws-models", title: [status.models.mask?.ref, status.models.body?.ref].filter(Boolean).join(" + ") || null},
+      el("span", {class: "ws-models", title: [status.models.mask?.ref, status.models.body?.ref, status.models.landmarks?.ref].filter(Boolean).join(" + ") || null},
         status.state === "not_analysed" ? "Not analysed" : modelLabel(status.models, status.mask_source)),
       progressNode ? el("span", {class: "ws-dot"}, "·") : null, progressNode,
     ];
@@ -407,7 +407,9 @@ export class WorkspaceView {
     // Masks from the body model leave no mask model; offer the setup's, should the user switch back.
     // A setup whose mask default is a body-field network takes its masks from the body model (status.mask_source says so); it has no segmenter to offer.
     const segmenter = known.get(defaults.mask)?.kind === "body_net" ? null : model(defaults.mask);
-    const models = chosen ? {mask: status.models.mask || segmenter, body: status.models.body} : {mask: segmenter, body: model(defaults.body)};
+    const models = chosen
+      ? {mask: status.models.mask || segmenter, body: status.models.body, landmarks: status.models.landmarks}
+      : {mask: segmenter, body: model(defaults.body), landmarks: model(defaults.landmarks)};
     return {setup, models, maskSource: status.mask_source, runOn: new RunOn(compute), settings, values: status.pipeline || {}, dev: this.ctx.dev};
   }
 

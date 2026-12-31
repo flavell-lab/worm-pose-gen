@@ -115,7 +115,7 @@ def model_row(app: AppState, card: library.ModelCard, setup: library.Setup, benc
     job = pending.get((card.ref, benchmark))
     return {
         "ref": card.ref, "name": card.name, "kind": card.kind, "scope": card.ref.split(":", 1)[0], "setup": card.setup,
-        "inputs": card.inputs, "outputs": list(card.outputs), "missing": missing_outputs(card.outputs),
+        "inputs": card.inputs, "outputs": list(card.outputs), "missing": [] if card.kind == "landmark_net" else missing_outputs(card.outputs),
         "roles": [role for role, needed in ROLE_OUTPUTS.items() if all(name in card.outputs for name in needed)],
         "default_for": sorted(role for role, ref in setup.defaults.items() if ref == card.ref),
         "trained_on": _trained_on(card), "recipe": model_training.recipe(card), "parent": card.parent, "author": card.author, "created_at": card.created_at,
@@ -200,7 +200,7 @@ def model_details(ref: str, app: AppState = Depends(get_state)) -> dict[str, Any
             "worst": [{**w, "url": f"/api/training/models/{ref}/overlays/{benchmark}/{w['file']}"} for w in found.get("worst", [])],
         }
     return {
-        "card": card.to_dict(), "missing": missing_outputs(card.outputs), "curve": model_training.read_curve(training / "metrics.csv"),
+        "card": card.to_dict(), "missing": [] if card.kind == "landmark_net" else missing_outputs(card.outputs), "curve": model_training.read_curve(training / "metrics.csv"),
         "run": read_json(training / "run.json"), "labels": sorted(by_recording.values(), key=lambda r: r["recording"]),
         "label_count": len(used), "evaluations": evaluations,
         "defaults_log": [e for e in library.defaults_log(libraries, setup.ref) if e.get("model") == ref],
@@ -256,6 +256,8 @@ def evaluation_job(app: AppState, payload: dict[str, Any]) -> tuple[JobSpec, lis
     model, benchmark = str(payload.get("model") or ""), str(payload.get("benchmark") or "")
     with _found():
         card = library.get_card(app.libraries, model)
+        if card.kind == "landmark_net":
+            raise ValueError(f"{model} is a landmark model; the benchmarks score masks and bodies")
         found = library.get_benchmark(app.libraries, benchmark)
     spec = JobSpec(kind="evaluate", params={"model": model, "benchmark": benchmark, "setup": found.setup},
                    label=f"Evaluate {card.name} on {benchmark}")

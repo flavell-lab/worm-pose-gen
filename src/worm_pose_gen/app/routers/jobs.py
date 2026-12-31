@@ -54,6 +54,8 @@ def stage_job(app: AppState, payload: dict[str, Any], stage: str) -> tuple[JobSp
         # The models and mask source the workspace was analysed with (Analyse records them).
         for key, default in (("mask_source", "segmenter"), ("checkpoint", None), ("body_net", None)):
             params.setdefault(key, workspace.info.settings.get(key, default))
+        if workspace.info.settings.get("landmark_net"):
+            params.setdefault("landmark_net", workspace.info.settings["landmark_net"])
         params.setdefault("dataset_root", str(app.config.dataset_root))
     spec = JobSpec(
         kind=str(payload.get("kind") or "stage"), params={"stage": stage, "params": params}, workspace=name,

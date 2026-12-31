@@ -48,7 +48,7 @@ function defaultDialog(ctx, page, row) {
     const choices = roles.map((role) => {
       const current = page.setup.defaults?.[role];
       return el("label", {class: "inline tr-role"}, el("input", {type: "radio", name: "role", value: role, checked: role === preferred}),
-        `${role} model`, el("span", {class: "note"}, current ? `now ${current}` : "none yet"));
+        `${role === "landmarks" ? "landmark" : role} model`, el("span", {class: "note"}, current ? `now ${current}` : "none yet"));
     });
     const error = el("p", {class: "note error"});
     const save = el("button", {class: "primary", onclick: async () => {

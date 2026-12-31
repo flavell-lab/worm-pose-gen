@@ -9,15 +9,15 @@
 
 The card::
 
-    {"name": "nir-hand284", "kind": "segmenter" | "body_net", "setup": "lab:nir-flv",
+    {"name": "nir-hand284", "kind": "segmenter" | "body_net" | "landmark_net", "setup": "lab:nir-flv",
      "inputs": {"preprocessing": "flat_field", "lags_frames": [1, 4, 16], "lags_s": [0.05, 0.2, 0.8],
                 "fps": 20.0, "pixel_size_um": 1.0},
      "outputs": ["mask", "ap", "head", "tail", "overlap"],
      "trained_on": [{"dataset": ref, "fingerprint": ..., "counts": {...}, "recordings": n}],
      "parent": ref | null, "hparams": {...}, "author": ..., "created_at": ..., "notes": ...}
 
-``kind`` says how to load the weights (:func:`segmenter.load_segmenter` or
-:func:`body_net.load_body_net`).  Lags are stored in frames and in seconds,
+``kind`` says how to load the weights (:func:`segmenter.load_segmenter`,
+:func:`body_net.load_body_net` or :func:`landmark_net.load_landmark_net`).  Lags are stored in frames and in seconds,
 so a setup with another frame rate converts them.
 
 Evaluation files are named by the benchmark's reference
@@ -42,8 +42,10 @@ from ..workspace import utc_now
 
 MODELS_DIR = "models"
 EVALUATIONS_DIR = "evaluations"
-KINDS = ("segmenter", "body_net")
+KINDS = ("segmenter", "body_net", "landmark_net")
+# What a body-field net gives (a segmenter gives the mask alone), and what a landmark net gives.
 OUTPUTS = ("mask", "ap", "head", "tail", "overlap")
+LANDMARK_OUTPUTS = ("nose", "pharynx")
 WEIGHTS = "weights.ckpt"
 
 
@@ -83,8 +85,9 @@ def validate_card(card: dict[str, Any]) -> None:
     if card.get("kind") not in KINDS:
         raise ValueError(f"unknown model kind {card.get('kind')!r}; expected one of {KINDS}")
     outputs = list(card.get("outputs") or ())
-    if not outputs or any(name not in OUTPUTS for name in outputs):
-        raise ValueError(f"model outputs must be a non-empty subset of {OUTPUTS}")
+    known = LANDMARK_OUTPUTS if card["kind"] == "landmark_net" else OUTPUTS
+    if not outputs or any(name not in known for name in outputs):
+        raise ValueError(f"the outputs of a {card['kind']} must be a non-empty subset of {known}")
     parse_ref(str(card.get("setup")))
     if card.get("parent") is not None:
         parse_ref(card["parent"])

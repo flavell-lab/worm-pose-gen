@@ -323,6 +323,13 @@ body, so such a frame also gets a candidate refit from a start that is cut
 before the loop and leaves the image where the mask meets the border
 (`unfold_through_exit`). The part outside the image is a guess.
 
+In the app the network is a library model of kind `landmark_net`, which
+Analyse offers as an optional **Landmark model** next to the body model it
+needs. `scripts/add_landmark_net.py <checkpoint> --id <id> --setup lab:<setup>`
+adds a checkpoint to your library, and `scripts/publish.py model` publishes
+it like any other model. The benchmarks do not score it, the app does not
+train it, and the Refit fixes do not use it.
+
 The default runtime optimizations preserve fitting schedules
 (`scripts/benchmark_pose_runtime.py` measures them). `--compile-energy` additionally compiles the whole
 independent fitting loss; it adds startup cost and should be benchmarked on

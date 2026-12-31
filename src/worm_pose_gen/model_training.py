@@ -237,6 +237,8 @@ def plan(libraries: Libraries, request: TrainRequest, *, taken: Sequence[str] = 
     parent_kind = None
     if request.start_from:
         parent = library.get_card(libraries, request.start_from)
+        if parent.kind not in KINDS:
+            raise ValueError(f"{parent.ref} is a {parent.kind}, which the app does not train")
         parent_kind = parent.kind
         kind = parent.kind
         from .library.inference import lags_at
