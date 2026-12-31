@@ -316,6 +316,12 @@ as much for a body that turns 300 degrees within a fifth of its length (free
 up to 240), a knot no worm can tie. A frame whose independent fit misses
 either point by 20 px, or is knotted, enters propagation whatever its
 ambiguity score.
+A body that crosses itself with less than a quarter of its length in between
+(`small_loop`) pays 0.10 and enters propagation too. When the worm runs out
+of the image the fitter can wind the missing length up inside the visible
+body, so such a frame also gets a candidate refit from a start that is cut
+before the loop and leaves the image where the mask meets the border
+(`unfold_through_exit`). The part outside the image is a guess.
 
 The default runtime optimizations preserve fitting schedules
 (`scripts/benchmark_pose_runtime.py` measures them). `--compile-energy` additionally compiles the whole
