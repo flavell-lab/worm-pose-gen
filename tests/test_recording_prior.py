@@ -30,6 +30,8 @@ from worm_pose_gen.recording_prior import (
     bootstrap_config,
     bootstrap_prior_from_masks,
     estimate_recording_prior,
+    select_confident,
+    typical_prior,
 )
 
 from tests.slow import slow
@@ -129,7 +131,7 @@ class RecordingPriorTests(unittest.TestCase):
         masks = []
         results = []
         for seed in range(10):
-            _, mask = _worm(seed)
+            _, mask = _worm(seed, body_width=9.0)  # as slender as a real worm
             starts = standard_initializations(mask, config=SMALL)
             results.append(fit_mask(mask, starts, config=SMALL, device="cpu"))
             masks.append(mask)
@@ -153,6 +155,22 @@ class RecordingPriorTests(unittest.TestCase):
             estimate_recording_prior(results[:2], masks[:2], config=SMALL, min_frames=5)
         with self.assertRaises(ValueError):
             prior.apply(replace(SMALL, width_coefficients=8))
+
+    def test_a_fit_too_fat_to_be_a_worm_does_not_set_the_size(self) -> None:
+        _, mask = _worm(0, body_width=9.0)
+        result = fit_mask(mask, standard_initializations(mask, config=SMALL), config=SMALL, device="cpu")
+        # Only the shape check may tell the two apart, so every other limit is opened.
+        limits = {"min_iou": 0.0, "min_taper": 0.0, "area_ratio": 1e9}
+        fat = replace(result, width_px=0.12 * result.body_length_px)
+        self.assertEqual(len(select_confident([result, fat], [mask, mask], config=SMALL, **limits)), 1)
+
+    def test_typical_prior_applies_to_any_width_model(self) -> None:
+        for coefficients in (0, 6, 8):
+            prior = typical_prior(coefficients, recording="r", reason="too few fits")
+            self.assertTrue(prior.worm_shaped)
+            applied = prior.apply(replace(SMALL, width_coefficients=coefficients))
+            self.assertEqual(applied.length_prior_px, prior.length_px)
+        self.assertFalse(replace(prior, width_px=0.2 * prior.length_px).worm_shaped)
 
     @slow
     def test_bootstrap_opens_the_bounds_and_length_prior_completes_a_clipped_body(self) -> None:

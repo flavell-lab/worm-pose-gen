@@ -319,7 +319,10 @@ the whole recording are fit with the hard bounds opened, whole worms (mask
 clear of the image border) are kept, and robust medians of body length,
 width scale and width profile become Gaussian priors that replace the hard
 bounds (`recording_prior.json` in the run directory, cached under
-`cache/recording_priors/` in the data directory). A body that
+`cache/recording_priors/` in the data directory). A fit wider than 0.09
+of its length is left out of the medians (over a coil, a short, wide tube can
+pass the other checks), and a recording with fewer than 6 usable fits gets a
+typical size, held loosely. A body that
 leaves the camera is started at the prior length, extended off camera
 through the point where the mask meets the border, and its off-camera part
 is censored; the in-view fraction reports how much was seen. Every frame is
