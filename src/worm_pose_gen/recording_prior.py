@@ -52,6 +52,10 @@ SELECTION_LADDER: tuple[dict[str, float], ...] = (
 # recordings the measured ratios were at most 0.087, except for the wrong ones,
 # which started at 0.115.
 MAX_WIDTH_TO_LENGTH = 0.09
+# A fit narrower than this fraction of its length is far too long, and the
+# spare length then winds up in loops.  Of 414 archive recordings all but one
+# measured at least 0.053; the wrong one measured 0.035.
+MIN_WIDTH_TO_LENGTH = 0.045
 # Body size used, held loosely, when a recording has too few usable fits (a
 # worm that is always curled or always cut by the camera edge): the median of
 # 45 archive recordings, whose lengths and widths spread by 10 to 12 percent.
@@ -126,9 +130,9 @@ class RecordingPrior:
 
     @property
     def worm_shaped(self) -> bool:
-        """Whether the size could be a worm's (see ``MAX_WIDTH_TO_LENGTH``)."""
+        """Whether the size could be a worm's (see ``MAX_WIDTH_TO_LENGTH`` and ``MIN_WIDTH_TO_LENGTH``)."""
 
-        return self.width_px <= MAX_WIDTH_TO_LENGTH * self.length_px
+        return MIN_WIDTH_TO_LENGTH * self.length_px <= self.width_px <= MAX_WIDTH_TO_LENGTH * self.length_px
 
 
 def typical_prior(width_coefficients: int, *, recording: str | None = None, reason: str | None = None) -> RecordingPrior:
@@ -185,7 +189,7 @@ def select_confident(
     the camera edge keeps all its centerline points in view, so the in-view
     count alone would admit it and bias the length prior short.  A fit too fat
     to be a worm is left out too: over a coil, a short, wide tube can cover
-    the mask well.
+    the mask well.  So is one too thin for its length.
     """
 
     chosen = []
@@ -193,7 +197,7 @@ def select_confident(
         binary = np.asarray(mask, dtype=bool)
         if result.points_in_fov < config.n_points or touches_border(binary, margin=2):
             continue
-        if result.width_px > MAX_WIDTH_TO_LENGTH * result.body_length_px:
+        if not MIN_WIDTH_TO_LENGTH <= result.width_px / result.body_length_px <= MAX_WIDTH_TO_LENGTH:
             continue
         crop = result.crop
         if hard_iou(result.rendered_hard_mask, binary[crop.y0 : crop.y1, crop.x0 : crop.x1]) < min_iou:
