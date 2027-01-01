@@ -250,8 +250,8 @@ when it has none; while an analysis is queued or running the row also has
 rows that changed, so the scroll position and the thumbnails stay.
 
 The analysis starts inside the workspace. The left panel of a workspace not
-analysed yet holds the Analyse form: the mask and body models (the setup's
-defaults), Masks from, Run on, and **Pipeline settings**, folded, a short
+analysed yet holds the Analyse form: the mask and body models and, with a
+body model, an optional landmark model (the setup's defaults), Masks from, Run on, and **Pipeline settings**, folded, a short
 list the server defines (`analysis.PIPELINE_SETTINGS`: fitting schedule,
 mask threshold, flat field, recording prior and re-bootstrap, the ambiguity
 score that starts tracking, tracking schedule, length refit), each at its

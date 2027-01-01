@@ -16,8 +16,15 @@
 
 import {api, el, post, query} from "./api.js";
 
-const ROLE_LABEL = {mask: "mask", body: "body"};
-const KIND_LABEL = {segmenter: "segmenter", body_net: "body-field net"};
+const ROLE_LABEL = {mask: "mask", body: "body", landmarks: "landmark"};
+const KIND_LABEL = {segmenter: "segmenter", body_net: "body-field net", landmark_net: "landmark net"};
+const ROLE_NOTE = {
+  mask: "The mask model segments the worm in every frame.",
+  body: "The body model gives the A-P field and head/tail evidence.",
+  landmarks: "The landmark model finds the nose and the pharynx, which guide the trace through coils.",
+};
+// The benchmarks score masks and bodies, so a landmark model has no numbers to wait for.
+const scored = (row) => row.kind !== "landmark_net";
 const POLL_MS = 3000;
 // (setup, benchmark) pairs whose missing evaluations were already requested in this page session.
 const requested = new Set();
@@ -48,7 +55,7 @@ export async function loadModels(setup, benchmark = "") {
 export async function fillEvaluations(data) {
   const benchmark = data.benchmark;
   if (!benchmark || data.others) return false;
-  const missing = data.models.some((row) => !row.evaluation && !row.evaluating);
+  const missing = data.models.some((row) => scored(row) && !row.evaluation && !row.evaluating);
   const key = `${data.setup.ref} ${benchmark}`;
   if (!missing || requested.has(key)) return false;
   requested.add(key);
@@ -57,7 +64,7 @@ export async function fillEvaluations(data) {
 }
 
 export function pendingEvaluations(data) {
-  return data.models.some((row) => row.evaluating || (!row.evaluation && data.benchmark && !data.others));
+  return data.models.some((row) => row.evaluating || (scored(row) && !row.evaluation && data.benchmark && !data.others));
 }
 
 function benchmarkLabel(summary) {
@@ -88,7 +95,7 @@ function metricCells(row, bests) {
   if (!e) {
     const text = row.evaluating
       ? (row.evaluating.state === "running" ? `Evaluating… ${Math.round(100 * (row.evaluating.progress || 0))}%` : "Evaluation queued")
-      : (row.benchmark ? "Not evaluated" : "No benchmark");
+      : (!scored(row) ? "Not scored by benchmarks" : row.benchmark ? "Not evaluated" : "No benchmark");
     return [el("td", {class: "num mp-pending", colspan: 4}, text)];
   }
   const cell = (key, text, lower = false) => el("td", {
@@ -125,7 +132,7 @@ export function modelTable(data, {mode = "page", role = null, current = null, on
     if (mode === "page") {
       actions.push(
         el("button", {class: "link", onclick: () => onAction("default", row)}, "Use as default"),
-        el("button", {class: "link", onclick: () => onAction("train", row)}, "Train from this"),
+        scored(row) ? el("button", {class: "link", onclick: () => onAction("train", row)}, "Train from this") : null,
         el("button", {class: "link", onclick: () => onAction("details", row)}, "Details"),
       );
     } else {
@@ -196,9 +203,7 @@ export async function openModelPicker(ctx, {setup, role, current = null}) {
     };
     dialog.append(
       el("h2", {}, `Choose the ${ROLE_LABEL[role] || ""} model`.replace("  ", " ")),
-      el("p", {class: "note"}, role === "body"
-        ? "The body model gives the A-P field and head/tail evidence."
-        : "The mask model segments the worm in every frame."),
+      el("p", {class: "note"}, ROLE_NOTE[role] || ""),
       body,
       el("div", {class: "row mp-footer"}, el("button", {onclick: () => finish(null)}, "Cancel")),
     );

@@ -318,11 +318,13 @@ def evaluate(
 
 
 def missing_evaluations(libraries: Libraries, setup_ref: str, benchmark_ref: str | None = None) -> list[tuple[str, str]]:
-    """(model, benchmark) pairs of the setup that have no evaluation yet."""
+    """(model, benchmark) pairs of the setup that have no evaluation yet; the benchmarks score masks and bodies, so landmark models have none."""
 
     benchmarks = [benchmark_ref] if benchmark_ref else [b.ref for b in library.list_benchmarks(libraries, setup_ref)]
     pairs = []
     for card in library.list_models(libraries, setup_ref):
+        if card.kind == "landmark_net":
+            continue
         done = library.evaluations(libraries, card.ref)
         pairs.extend((card.ref, b) for b in benchmarks if b not in done)
     return pairs

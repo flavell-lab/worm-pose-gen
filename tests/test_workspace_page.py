@@ -24,7 +24,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from worm_pose_gen import edits, fixes, frame_reader, library, pipeline
+from worm_pose_gen import edits, fixes, frame_reader, library, model_eval, pipeline
 from worm_pose_gen.app import AppConfig, analysis, create_app
 from worm_pose_gen.jobs import JobRecord, JobSpec
 from worm_pose_gen.library import Libraries
@@ -62,6 +62,8 @@ def write_library(root: Path, recordings: Path) -> Libraries:
     library.write_model(lab, "seg", {"name": "seg-284", "kind": "segmenter", "setup": "lab:nir", "outputs": ["mask"], "inputs": inputs}, weights)
     library.write_model(lab, "body", {"name": "body-lags3", "kind": "body_net", "setup": "lab:nir",
                                       "outputs": ["mask", "ap", "head", "tail", "overlap"], "inputs": inputs}, weights)
+    library.write_model(lab, "marks", {"name": "nose-pharynx", "kind": "landmark_net", "setup": "lab:nir",
+                                       "outputs": ["nose", "pharynx"], "inputs": inputs}, weights)
     libraries = Libraries(lab=lab, personal=personal)
     library.add_recording_folder(libraries, recordings, "lab:nir")
     return libraries
@@ -166,7 +168,7 @@ class WorkspacePageTests(unittest.TestCase):
         job = started["job"]
         self.assertEqual((job["spec"]["kind"], job["spec"]["params"]["stages"]), ("analyse", list(pipeline.DEFAULT_STAGES)))
         self.assertNotIn("export", job["spec"]["params"]["stages"])
-        self.assertEqual(job["spec"]["params"]["params"]["models_seen"], {"mask": "lab:seg", "body": "lab:body"})
+        self.assertEqual(job["spec"]["params"]["params"]["models_seen"], {"mask": "lab:seg", "body": "lab:body", "landmarks": None})
         self.assertEqual(job["spec"]["params"]["params"]["mask_source_seen"], "segmenter")
         self.assertIn(started["status"]["state"], ("queued", "analysing"))
         # One analysis at a time per workspace.
@@ -181,7 +183,7 @@ class WorkspacePageTests(unittest.TestCase):
         info = self.call("GET", f"/api/workspaces/{name}")
         self.assertEqual(info["frames"], [0, FRAMES - 1])
         self.assertEqual(info["settings"]["setup"], "lab:nir")
-        self.assertEqual(info["settings"]["models"], {"mask": "lab:seg", "body": "lab:body"})
+        self.assertEqual(info["settings"]["models"], {"mask": "lab:seg", "body": "lab:body", "landmarks": None})
         self.assertEqual(info["settings"]["checkpoint"], str(self.libraries.lab / "models" / "seg" / "weights.ckpt"))
         self.assertEqual(info["settings"]["mask_source"], "segmenter")
         self.assertTrue(info["summary"]["fitted"] > 0)
@@ -219,18 +221,18 @@ class WorkspacePageTests(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/recordings/open", {"path": str(self.recording)})["workspace"], name)
         again = self.call("POST", f"/api/workspaces/{name}/analyse", {"stages": ["ambiguity"]})
         self.assertEqual(self.wait_for_job(again["job"]["id"])["state"], "done")
-        self.assertEqual(self.call("GET", f"/api/workspaces/{name}")["settings"]["models"], {"mask": "lab:seg", "body": None})
+        self.assertEqual(self.call("GET", f"/api/workspaces/{name}")["settings"]["models"], {"mask": "lab:seg", "body": None, "landmarks": None})
         self.call("POST", f"/api/workspaces/{name}/analyse", {"stages": ["export"]}, 400)
 
         # Masks from the body model: it is required, and the workspace records that no mask model was used.
         self.call("POST", f"/api/workspaces/{name}/analyse", {"mask_source": "body_net", "stages": ["ambiguity"]}, 400)
         self.call("POST", f"/api/workspaces/{name}/analyse", {"mask_source": "network", "models": {"body": "lab:body"}}, 400)
         net = self.call("POST", f"/api/workspaces/{name}/analyse", {"mask_source": "body_net", "models": {"body": "lab:body"}, "stages": ["ambiguity"]})
-        self.assertEqual(net["job"]["spec"]["params"]["params"]["models_seen"], {"mask": None, "body": "lab:body"})
+        self.assertEqual(net["job"]["spec"]["params"]["params"]["models_seen"], {"mask": None, "body": "lab:body", "landmarks": None})
         self.assertEqual(net["job"]["spec"]["params"]["params"]["mask_source_seen"], "body_net")
         self.assertEqual(self.wait_for_job(net["job"]["id"])["state"], "done")
         settings = self.call("GET", f"/api/workspaces/{name}")["settings"]
-        self.assertEqual((settings["mask_source"], settings["models"], settings["checkpoint"]), ("body_net", {"mask": None, "body": "lab:body"}, None))
+        self.assertEqual((settings["mask_source"], settings["models"], settings["checkpoint"]), ("body_net", {"mask": None, "body": "lab:body", "landmarks": None}, None))
         self.assertEqual(self.call("GET", f"/api/workspaces/{name}/status")["mask_source"], "body_net")
 
     def test_a_body_net_mask_default_takes_the_masks_from_the_body_model(self) -> None:
@@ -239,6 +241,29 @@ class WorkspacePageTests(unittest.TestCase):
         both = dataclasses.replace(setup, defaults={"mask": "lab:body", "body": "lab:body"})
         self.assertEqual(analysis.default_mask_source(self.libraries, both), "body_net")
         self.assertEqual(analysis.resolve_models(self.libraries, both, None, "body_net")["mask"], None)
+
+    def test_a_landmark_model_is_optional_and_needs_a_body_model(self) -> None:
+        setup = library.get_setup(self.libraries, "lab:nir")
+        app = self.client.app.state.app_state
+        both = analysis.resolve_models(self.libraries, setup, {"body": "lab:body", "landmarks": "lab:marks"})
+        self.assertEqual(both["landmarks"]["name"], "nose-pharynx")
+        weights = str(self.libraries.lab / "models" / "marks" / "weights.ckpt")
+        self.assertEqual(ORIGINAL_ANALYSIS_PARAMS(app, setup, both)["landmark_net"], weights)
+        self.assertIsNone(ORIGINAL_ANALYSIS_PARAMS(app, setup, analysis.resolve_models(self.libraries, setup))["landmark_net"])
+        with self.assertRaisesRegex(ValueError, "body model"):
+            analysis.resolve_models(self.libraries, setup, {"landmarks": "lab:marks"})
+        with self.assertRaisesRegex(ValueError, "landmark_net"):
+            analysis.resolve_models(self.libraries, setup, {"body": "lab:body", "landmarks": "lab:body"})
+        with self.assertRaisesRegex(ValueError, "body_net"):
+            analysis.resolve_models(self.libraries, setup, {"body": "lab:marks"})
+        # A default landmark model gives way when the user takes no body model.
+        default = dataclasses.replace(setup, defaults={"mask": "lab:seg", "body": "lab:body", "landmarks": "lab:marks"})
+        self.assertEqual(analysis.resolve_models(self.libraries, default)["landmarks"]["ref"], "lab:marks")
+        self.assertIsNone(analysis.resolve_models(self.libraries, default, {"body": None})["landmarks"])
+        # The picker offers it for its own role only, and no benchmark waits for it.
+        row = next(r for r in self.call("GET", "/api/training/models?setup=lab:nir")["models"] if r["ref"] == "lab:marks")
+        self.assertEqual((row["roles"], row["missing"]), (["landmarks"], []))
+        self.assertNotIn("lab:marks", [model for model, _ in model_eval.missing_evaluations(self.libraries, "lab:nir", "lab:any")])
 
     def test_cancel_an_analysis(self) -> None:
         recording = self.recording.with_name("2026-01-02-04.h5")
